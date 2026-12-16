@@ -240,6 +240,14 @@ foreach ($Launcher in @("freefall.cmd", "freefall-brain.cmd")) {
   [IO.File]::WriteAllText((Join-Path $Stage $Launcher), ($Text -replace "`r?`n", "`r`n"), [Text.Encoding]::ASCII)
 }
 Copy-Item -LiteralPath (Join-Path $Root "LICENSE") -Destination (Join-Path $Stage "LICENSE.txt")
+# The desktop executable embeds SL UI, Instrument Sans and the MSVC WebView2 loader.
+$DesktopLicenses = Join-Path $Stage "licenses"
+New-Item -ItemType Directory -Force -Path $DesktopLicenses | Out-Null
+Copy-Item -LiteralPath (Join-Path $Root "clients\windows\panel\sl\LICENSE") -Destination (Join-Path $DesktopLicenses "SL-UI.txt")
+Copy-Item -LiteralPath (Join-Path $Root "clients\windows\panel\sl\copy\OFL.txt") -Destination (Join-Path $DesktopLicenses "Instrument-Sans.txt")
+foreach ($Notice in "WebView2-LICENSE.txt", "WebView2-NOTICE.txt", "webview2-rs-LICENSE.txt") {
+  Copy-Item -LiteralPath (Join-Path $Here "licenses\$Notice") -Destination $DesktopLicenses
+}
 # The installer's license page needs RTF: the LICENSE text, escaped, one
 # paragraph per line.
 $LicenseText = [IO.File]::ReadAllText((Join-Path $Root "LICENSE"))

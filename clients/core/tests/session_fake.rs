@@ -51,10 +51,15 @@ impl Brain {
 }
 
 fn session(mode: Mode, private: bool) -> (Client<MemTransport>, Brain, FakeHandles) {
+    session_with_consent(mode, private, false)
+}
+
+fn session_with_consent(mode: Mode, private: bool, consent: bool) -> (Client<MemTransport>, Brain, FakeHandles) {
     let (client_end, brain_end) = mem_pair();
     let (backends, handles) = fakes::backends(private.then_some(APP));
     let mut cfg = ClientConfig::new("freefall-test/0.1");
     cfg.mode = mode;
+    cfg.drive_consent = consent;
     if private {
         cfg.scope = CaptureScope::Private {
             display: 1,
@@ -68,6 +73,10 @@ fn session(mode: Mode, private: bool) -> (Client<MemTransport>, Brain, FakeHandl
     c.start(Duration::from_secs(1)).unwrap();
     let create = brain.expect("session.create");
     assert_eq!(create["mode"], json!(mode.as_str()));
+    if mode == Mode::Drive {
+        assert_eq!(create["drive_consent"], consent);
+        assert_eq!(create["input_backend"], "fake");
+    }
     (c, brain, handles)
 }
 
@@ -602,16 +611,7 @@ fn session_create_carries_the_platform() {
 }
 
 fn drive_session() -> (Client<MemTransport>, Brain, FakeHandles) {
-    let (client_end, brain_end) = mem_pair();
-    let (backends, handles) = fakes::backends(None);
-    let mut cfg = ClientConfig::new("freefall-test/0.1");
-    cfg.mode = Mode::Drive;
-    cfg.drive_consent = true;
-    let mut brain = Brain(brain_end);
-    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
-    let mut c = Client::new(cfg, client_end, backends);
-    c.start(Duration::from_secs(1)).unwrap();
-    brain.expect("session.create");
+    let (mut c, mut brain, handles) = session_with_consent(Mode::Drive, false, true);
     assert!(c.capture_once().unwrap());
     while !brain.idle() {}
     (c, brain, handles)
@@ -705,6 +705,81 @@ fn a_stop_mid_drag_lets_go_where_the_button_went_down() {
     let posted: Vec<String> = h.posted.borrow().iter().map(|(_, e)| e.to_string()).collect();
     assert_eq!(posted.len(), 4, "{posted:?}"); // no move back
     assert_eq!(posted[3], "mouse_up left");
+}
+
+#[test]
+fn private_binding_alone_does_not_authorize_drive() {
+    let (mut c, mut brain, h) = session(Mode::Drive, true);
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect(ev::FRAME_META);
+    brain.expect("ax.elements");
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([cmd("a", "click 300 200"), cmd("b", "hold mouse")]),
+    );
+    assert_eq!(r.len(), 2);
+    assert!(
+        r.iter()
+            .all(|result| result["error"] == "bad_command: drive needs consent")
+    );
+    assert!(h.posted.borrow().is_empty());
+    assert!(h.held.borrow().is_empty());
+}
+
+#[test]
+fn taking_over_a_private_drag_returns_to_the_press_and_cancels_the_drop() {
+    let (mut c, mut brain, h) = session_with_consent(Mode::Drive, true, true);
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    assert_eq!(
+        brain.expect(ev::FRAME_META)["region"],
+        json!([92.0, 92.0, 816.0, 516.0])
+    );
+    brain.expect("ax.elements");
+
+    // Three untagged moves within 250 ms take over while the button is down.
+    let movement = |t| UserEvent {
+        kind: UserEventKind::MouseMove,
+        tag: 0,
+        t,
+    };
+    c.set_user_monitor(monitor(vec![
+        vec![],
+        vec![],
+        vec![],
+        vec![movement(1.0), movement(1.08), movement(1.16)],
+    ]));
+    brain.say(
+        ev::COMMANDS,
+        json!({"cmds": [
+            cmd("start", "move 200 200"),
+            cmd("hold", "hold mouse"),
+            cmd("drag", "move 640 360"),
+            cmd("drop", "release all"),
+            cmd("next", "click 700 400")
+        ]}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(
+        brain.expect(ev::INPUT_NACK),
+        json!({"scope": "user-input", "cmd_ids": ["drop", "next"], "released": ["mouse_left"]})
+    );
+    let results = brain.expect(ev::COMMAND_RESULTS)["results"].take();
+    assert_eq!(results.as_array().unwrap().len(), 5);
+    assert_eq!(results[2]["ok"], true);
+    assert_eq!(results[3]["ok"], false);
+    assert_eq!(results[4]["ok"], false);
+    // The start and end are mapped through the cropped frame. A cancellation
+    // must release at the original press, not at the destination of the drag.
+    let posted = h.posted.borrow();
+    assert_eq!(posted.len(), 5);
+    assert_eq!(posted[1].1.to_string(), "mouse_down left");
+    assert_ne!(posted[0], posted[2]);
+    assert_eq!(posted[0], posted[3]);
+    assert_eq!(posted[4].1.to_string(), "mouse_up left");
+    assert!(h.held.borrow().is_empty());
 }
 
 #[test]

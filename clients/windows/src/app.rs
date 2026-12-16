@@ -11,8 +11,6 @@ use freefall_client_core::lines::{self, Line};
 use freefall_client_core::plan::Mapping;
 use freefall_client_core::protocol::{BrainEvent, Mode};
 
-pub const BRAIN_URL: &str = "ws://127.0.0.1:8765/v1/session";
-pub const BRAIN_PORT: u16 = 8765;
 /// The model when none is saved: the scripted demo, no key and no network.
 pub const DEMO_MODEL: &str = "fake:demo";
 /// Confirmation countdown, seconds: as the macOS app (Settings > Safety, 1-10, default 3).
@@ -48,7 +46,6 @@ pub enum ToUi {
 pub enum ToWorker {
     Task(String),
     Stop,
-    Mode(Mode),
     /// PCM16, 24 kHz, mono, while the talk keys are held.
     Audio(Vec<u8>),
     /// The talk keys were let go, with the pointer then.
@@ -62,7 +59,7 @@ pub enum ToWorker {
 }
 
 /// What the app remembers between runs (never a key: keys are in Credential
-/// Manager). One `name=value` per line in `%APPDATA%\Freefall\app.txt`.
+/// Manager). One `name=value` per line in `%APPDATA%\Freefall\desktop.txt`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     pub model: String,
@@ -81,7 +78,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             model: DEMO_MODEL.into(),
-            mode: Mode::Background,
+            mode: Mode::DryRun,
             drive_allowed: false,
             speak: false,
             private: String::new(),
@@ -97,30 +94,24 @@ impl Settings {
             let v = v.trim();
             match k.trim() {
                 "model" if !v.is_empty() => s.model = v.into(),
-                "mode" => s.mode = Mode::parse(v).unwrap_or(s.mode),
-                "drive_allowed" => s.drive_allowed = v == "true",
                 "private" => s.private = v.into(),
                 "speak" => s.speak = v == "true",
-                "disclosed_to" if !v.is_empty() => s.disclosed_to = Some(v.into()),
                 _ => {}
             }
         }
-        if s.mode == Mode::Drive && !s.drive_allowed {
-            s.mode = Mode::Background;
+        // Consent and active modes never survive a restart, even in a hand-edited file.
+        s.mode = Mode::DryRun;
+        s.drive_allowed = false;
+        s.disclosed_to = None;
+        if crate::providers::validate(&s.model).is_err() {
+            s.model = DEMO_MODEL.into();
         }
+
         s
     }
 
     pub fn format(&self) -> String {
-        format!(
-            "model={}\nmode={}\ndrive_allowed={}\nspeak={}\nprivate={}\ndisclosed_to={}\n",
-            self.model,
-            self.mode.as_str(),
-            self.drive_allowed,
-            self.speak,
-            self.private,
-            self.disclosed_to.as_deref().unwrap_or_default()
-        )
+        format!("model={}\nspeak={}\nprivate={}\n", self.model, self.speak, self.private)
     }
 
     /// Who gets the screen, voice and app text for this model.
@@ -244,7 +235,8 @@ pub fn provider_name(model: &str) -> String {
         "openrouter" => "OpenRouter".into(),
         "deepseek" => "DeepSeek".into(),
         "fake" => "no one (the offline demo)".into(),
-        "ollama" | "lmstudio" | "vllm" => "a model on this computer".into(),
+        "ollama" => "Ollama (localhost)".into(),
+        "lmstudio" => "LM Studio (localhost)".into(),
         other => other.into(),
     }
 }
@@ -300,10 +292,7 @@ pub fn countdown_text(summary: &str, left: f64) -> String {
     format!("{summary} in {left} s. Choose Now to do it; otherwise Freefall does not.")
 }
 
-/// The brain to start when nothing answers on the brain port: the installed
-/// one next to this app (`bin\..\brain\python`, as `freefall-brain.cmd`), else
-/// the Python in `FREEFALL_PYTHON` (a source checkout). Isolated (-I) for the
-/// installed copy, so nothing on the machine can load code into it.
+/// Prefer the embedded interpreter. A checkout can point FREEFALL_PYTHON at an installed venv.
 pub fn brain_launch(
     exe: &Path,
     model: &str,
@@ -311,7 +300,7 @@ pub fn brain_launch(
     exists: &dyn Fn(&Path) -> bool,
 ) -> Option<(PathBuf, Vec<String>)> {
     let serve = |mut args: Vec<String>| {
-        args.extend(["-m", "freefall.cli", "serve", "--provider", model].map(String::from));
+        args.extend(["-m", "freefall.desktop", "--provider", model].map(String::from));
         args
     };
     let installed = exe.parent()?.parent()?.join("brain").join("python").join("python.exe");
@@ -319,39 +308,10 @@ pub fn brain_launch(
         return Some((installed, serve(vec!["-I".into(), "-B".into()])));
     }
     let python = PathBuf::from(env("FREEFALL_PYTHON").filter(|p| !p.trim().is_empty())?);
-    exists(&python).then(|| (python, serve(vec!["-B".into()])))
+    exists(&python).then(|| (python, serve(vec!["-I".into(), "-B".into()])))
 }
 
-/// The environment variable a model's key goes in, as the brain reads it
-/// (`config.py`'s DEFAULT_KEY_ENVS); None for models that need no key.
-pub fn key_env(model: &str) -> Option<&'static str> {
-    match model.split(':').next().unwrap_or_default() {
-        "openai" | "openai-realtime" => Some("OPENAI_API_KEY"),
-        "anthropic" => Some("ANTHROPIC_API_KEY"),
-        "gemini" | "gemini-live" | "gemini-computer-use" => Some("GEMINI_API_KEY"),
-        "openrouter" => Some("OPENROUTER_API_KEY"),
-        "deepseek" => Some("DEEPSEEK_API_KEY"),
-        _ => None,
-    }
-}
-
-/// The modes the window offers; Drive only after the person allowed it.
-pub fn modes(drive_allowed: bool) -> Vec<Mode> {
-    let mut m = vec![Mode::Background, Mode::DryRun, Mode::Guide];
-    if drive_allowed {
-        m.push(Mode::Drive);
-    }
-    m
-}
-
-pub fn mode_name(m: Mode) -> &'static str {
-    match m {
-        Mode::DryRun => "Dry-run: plans, clicks nothing",
-        Mode::Background => "Background: works in the app, pointer stays",
-        Mode::Guide => "Guide: explains and points, never acts",
-        Mode::Drive => "Drive: real mouse and keyboard",
-    }
-}
+pub use crate::providers::key_env;
 
 #[cfg(test)]
 mod tests {
@@ -410,13 +370,13 @@ mod tests {
         assert_eq!(py, installed);
         assert_eq!(
             args,
-            ["-I", "-B", "-m", "freefall.cli", "serve", "--provider", "fake:demo"],
+            ["-I", "-B", "-m", "freefall.desktop", "--provider", "fake:demo"],
             "isolated, as freefall-brain.cmd"
         );
         let dev = |k: &str| (k == "FREEFALL_PYTHON").then(|| r"C:\src\freefall\.venv\Scripts\python.exe".to_string());
         let (py, args) = brain_launch(exe, "openai:x", &dev, &|p| !p.starts_with(r"C:\Program Files")).unwrap();
         assert_eq!(py, Path::new(r"C:\src\freefall\.venv\Scripts\python.exe"));
-        assert_eq!(args[0], "-B");
+        assert_eq!(args[0], "-I");
         assert!(
             brain_launch(exe, "x", &none, &|_| false).is_none(),
             "nothing found: say so, start nothing"
@@ -439,7 +399,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_round_trip_and_never_start_in_drive_unless_allowed() {
+    fn settings_round_trip_and_start_with_no_grants() {
         let s = Settings {
             model: "openrouter:google/gemini-3.1-flash-lite".into(),
             mode: Mode::Guide,
@@ -448,10 +408,14 @@ mod tests {
             private: "notepad".into(),
             disclosed_to: Some("OpenRouter".into()),
         };
-        assert_eq!(Settings::parse(&s.format()), s);
+        let restored = Settings::parse(&s.format());
+        assert_eq!(restored.mode, Mode::DryRun);
+        assert!(restored.speak && !restored.drive_allowed && restored.disclosed_to.is_none());
+        assert_eq!(restored.private, "notepad");
+        assert_eq!(restored.model, s.model);
         assert_eq!(Settings::parse(""), Settings::default());
-        let sneaky = Settings::parse("mode=drive\ndrive_allowed=false\n");
-        assert_eq!(sneaky.mode, Mode::Background, "Drive needs its own consent");
+        let sneaky = Settings::parse("mode=drive\ndrive_allowed=true\n");
+        assert_eq!(sneaky.mode, Mode::DryRun, "Drive needs its own consent");
         assert!(!s.needs_disclosure());
         let other = Settings {
             model: "openai:gpt-6".into(),
@@ -463,7 +427,10 @@ mod tests {
 
     #[test]
     fn background_works_in_the_private_app_or_the_app_in_front() {
-        let mut s = Settings::default();
+        let mut s = Settings {
+            mode: Mode::Background,
+            ..Settings::default()
+        };
         assert_eq!(choose_target(&s, Some(7)), TargetChoice::Front(7));
         assert_eq!(choose_target(&s, None), TargetChoice::Missing);
         s.private = " notepad ".into();
@@ -534,9 +501,11 @@ mod tests {
     }
 
     #[test]
-    fn drive_is_offered_only_when_allowed() {
-        assert!(!modes(false).contains(&Mode::Drive));
-        assert_eq!(modes(true).last(), Some(&Mode::Drive));
-        assert_eq!(modes(false)[0], Mode::Background, "the app default, as on macOS");
+    fn hand_edited_settings_never_authorize_actions() {
+        let s = Settings::parse("mode=drive\ndrive_allowed=true\ndisclosed_to=OpenAI\nmodel=openai:gpt-5");
+        assert_eq!(s.mode, Mode::DryRun);
+        assert!(s.needs_disclosure());
+        assert!(!s.drive_allowed);
+        assert_eq!(Settings::parse("model=fake:path").model, DEMO_MODEL);
     }
 }
