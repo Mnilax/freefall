@@ -19,14 +19,19 @@ from .server import Hub, ws_logger
 class DesktopHub(Hub):
     """Only the launching window may open a session on this endpoint."""
 
-    def is_owner(self, data):
-        if not super().is_owner(data):
-            raise ValueError("This brain belongs to a different desktop session")
+    @property
+    def owner_only(self):
+        return True
+
+    def owner_proof(self, data):
+        proof = super().owner_proof(data)
+        if proof is None:
+            return None
         # Consume the token before the first await. Concurrent sessions and
         # replays are refused, even if the first session failed to start.
         self._owner_token = None
         data["confirmations"] = True
-        return True
+        return proof
 
 
 def desktop_config(provider: str) -> Config:

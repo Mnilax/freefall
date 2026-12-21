@@ -1,5 +1,5 @@
 //! Each request gets a private brain. Its owner token lives only in the
-//! launch pipe and the first session.create, never in UI state or a file.
+//! launch pipe and client memory, never in UI state or a file.
 use super::*;
 
 use std::io::{BufRead, BufReader, Read};
@@ -13,7 +13,7 @@ use freefall_client_core::privacy::{self, CaptureScope, TargetBinding};
 use freefall_client_core::protocol::BrainEvent;
 use freefall_client_core::safety::{ConfirmPolicy, Decision};
 use freefall_client_core::session::{Client, ClientConfig};
-use freefall_client_core::transport::{Incoming, Transport, WsTransport};
+use freefall_client_core::transport::WsTransport;
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -26,35 +26,6 @@ use crate::providers;
 const TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_PCM: usize = 120 * 24_000 * 2; // server.session.MAX_TALK_S, 24 kHz mono PCM16
 const START_FAILED: &str = "The Freefall brain could not start. Check the installed Python and dependencies.";
-
-/// Attach the one-use owner token to session.create only. The shared
-/// headless client remains unable to grant itself ownership or Drive.
-struct Owned<T> {
-    socket: T,
-    token: Option<String>,
-}
-
-impl<T: Transport> Transport for Owned<T> {
-    fn send_text(&mut self, text: String) -> Result<(), String> {
-        let Some(token) = self.token.take() else {
-            return self.socket.send_text(text);
-        };
-        let mut msg: serde_json::Value = serde_json::from_str(&text).map_err(|_| "Invalid session request")?;
-        if msg["type"] != "session.create" || !msg["data"].is_object() {
-            return Err("The brain expected session.create".into());
-        }
-        msg["data"]["owner_token"] = token.into();
-        self.socket.send_text(msg.to_string())
-    }
-
-    fn send_binary(&mut self, bytes: Vec<u8>) -> Result<(), String> {
-        self.socket.send_binary(bytes)
-    }
-
-    fn recv(&mut self, timeout: Duration) -> Result<Option<Incoming>, String> {
-        self.socket.recv(timeout)
-    }
-}
 
 /// Only a port and a 256-bit hex token may arrive from our child. Never
 /// echo the handshake (even when malformed) to the window or logs.
@@ -114,7 +85,7 @@ fn kill_on_close_job() -> Result<HANDLE, String> {
 fn start_brain(
     settings: &Settings,
     cancel: &mut impl FnMut() -> Result<(), String>,
-) -> Result<(Brain, Owned<WsTransport>), String> {
+) -> Result<(Brain, WsTransport, String), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let (python, args) = app::brain_launch(&exe, &settings.model, &|k| std::env::var(k).ok(), &|p| p.is_file())
         .ok_or("Install Freefall or set FREEFALL_PYTHON to the Python with Freefall installed.")?;
@@ -180,13 +151,7 @@ fn start_brain(
                 if brain.child.try_wait().map_err(|_| START_FAILED)?.is_some() {
                     return Err(START_FAILED.into());
                 }
-                return Ok((
-                    brain,
-                    Owned {
-                        socket,
-                        token: Some(token),
-                    },
-                ));
+                return Ok((brain, socket, token));
             }
             Err(RecvTimeoutError::Disconnected) => return Err(START_FAILED.into()),
             Err(RecvTimeoutError::Timeout) => {}
@@ -220,7 +185,7 @@ enum Request {
 }
 
 /// Never submit a request against a missing or stale private window.
-fn capture(c: &mut Client<Owned<WsTransport>>) -> Result<(), String> {
+fn capture(c: &mut Client<WsTransport>) -> Result<(), String> {
     if !c.capture_once()? {
         return Err("The selected window is not available. No further frames were sent.".into());
     }
@@ -263,7 +228,8 @@ fn run_task(
         Some(win::monitor::Monitor::start().map_err(|e| format!("Esc twice unavailable ({e}). Nothing ran."))?)
     };
     ui(ToUi::Status("Starting the brain".into()));
-    let (_brain, socket) = start_brain(settings, &mut cancel)?;
+    let (_brain, socket, token) = start_brain(settings, &mut cancel)?;
+    cfg.owner_token = Some(token);
     let backends = if demo {
         fakes::backends(None).0
     } else {
@@ -325,7 +291,7 @@ fn run_task(
     } else {
         "Sharing the full screen".into()
     }));
-    let mut check = |c: &mut Client<Owned<WsTransport>>| {
+    let mut check = |c: &mut Client<WsTransport>| {
         cancel()?;
         match c.poll_user()? {
             Decision::KillAll => Err("Stopped: Esc pressed twice".to_string()),
@@ -459,8 +425,6 @@ pub(super) fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static
 #[cfg(test)]
 mod tests {
     use super::*;
-    use freefall_client_core::transport::mem_pair;
-    use serde_json::Value;
 
     #[test]
     #[ignore = "set FREEFALL_PYTHON to the venv with Freefall installed"]
@@ -502,8 +466,9 @@ mod tests {
     #[test]
     #[ignore = "set FREEFALL_PYTHON to the venv with Freefall installed"]
     fn authenticated_drive_posts_to_fixture_only() {
-        let (_brain, socket) = start_brain(&Settings::default(), &mut || Ok(())).unwrap();
+        let (_brain, socket, token) = start_brain(&Settings::default(), &mut || Ok(())).unwrap();
         let mut cfg = ClientConfig::new(crate::CLIENT_NAME);
+        cfg.owner_token = Some(token);
         cfg.mode = Mode::Drive;
         cfg.drive_consent = true;
         let (fake, handles) = fakes::backends(None);
@@ -515,26 +480,28 @@ mod tests {
         // "scroll down" is an instant command from the user. It never uses
         // a scripted planner, which is correctly denied in Drive.
         client.send_text("scroll down").unwrap();
-        let mut done = false;
+        // The fake capture always returns the same image. The brain must
+        // acknowledge dispatch but must not report a successful scroll.
+        let mut unchanged = false;
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(12) {
             if let Some(event) = client.pump(Duration::from_millis(100)).unwrap() {
                 if let BrainEvent::Error(e) = &event {
-                    panic!("fixture {}", e.message);
+                    assert_eq!(e.code, "instant");
+                    assert!(e.message.contains("nothing on screen moved"), "{}", e.message);
+                    unchanged = true;
+                    break;
                 }
                 if let BrainEvent::TaskUpdated(t) = &event {
-                    if t.state == "done" {
-                        done = true;
-                        break;
-                    }
-                    if t.state == "stopped" {
-                        panic!("fixture stopped: {}", t.title);
-                    }
+                    assert_ne!(t.state, "done", "the fixture never moves");
                 }
+            }
+            if !handles.posted.borrow().is_empty() {
+                capture(&mut client).unwrap();
             }
         }
         let events = handles.posted.borrow();
-        assert!(done && !events.is_empty(), "{events:?}");
+        assert!(unchanged && !events.is_empty(), "{events:?}");
         assert!(events.iter().all(|(m, _)| *m == Mode::Drive));
         assert!(
             events
@@ -574,28 +541,6 @@ mod tests {
             "10 short\n".into(),
         ] {
             assert_eq!(endpoint(malformed.as_bytes()).unwrap_err(), START_FAILED);
-        }
-    }
-
-    #[test]
-    fn only_the_first_session_create_gets_the_owner_token() {
-        let (socket, mut remote) = mem_pair();
-        let mut transport = Owned {
-            socket,
-            token: Some("example".into()),
-        };
-        for kind in ["session.create", "input.text.append"] {
-            transport
-                .send_text(serde_json::json!({"type":kind, "data":{}}).to_string())
-                .unwrap();
-            let Some(Incoming::Text(msg)) = remote.recv(TIMEOUT).unwrap() else {
-                panic!("expected a text event")
-            };
-            let event: Value = serde_json::from_str(&msg).unwrap();
-            assert_eq!(
-                event["data"]["owner_token"].as_str(),
-                (kind == "session.create").then_some("example")
-            );
         }
     }
 }

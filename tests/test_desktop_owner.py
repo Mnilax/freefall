@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosedError
+from ws_test_server import owner_fields
 
 from freefall.desktop import DesktopHub, desktop_config
 
@@ -30,11 +31,13 @@ def test_desktop_provider_is_also_the_only_possible_speech_service(monkeypatch):
 def test_confirmation_cannot_be_disabled_by_the_window():
     token = "test-only" * 8
     hub = DesktopHub(desktop_config("fake:demo"), owner_token=token)
-    data = {"owner_token": token, "confirmations": False}
+    assert not hub.is_owner({"owner_token": token})
+    assert hub.owner_only
+    data = {**owner_fields(token), "confirmations": False}
     assert hub.is_owner(data)
     assert data == {"confirmations": True}
-    with pytest.raises(ValueError):
-        hub.is_owner({"owner_token": token})
+    assert hub.owner_only
+    assert not hub.is_owner(owner_fields(token))
 
 
 def test_desktop_private_handshake_and_drive_consent():
@@ -59,7 +62,7 @@ def test_desktop_private_handshake_and_drive_consent():
 
             async def create(token):
                 async with connect(f"ws://127.0.0.1:{port}/v1/session", proxy=None) as ws:
-                    data = {"mode": "drive", "modes": ["drive"], "drive_consent": True, "owner_token": token}
+                    data = {"mode": "drive", "modes": ["drive"], "drive_consent": True, **owner_fields(token)}
                     await ws.send(json.dumps({"type": "session.create", "data": data}))
                     return json.loads(await asyncio.wait_for(ws.recv(), 3))
 

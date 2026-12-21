@@ -33,6 +33,8 @@ use crate::winlist;
 #[derive(Default)]
 pub struct WinInput {
     held: Held,
+    /// The layout the keys in `held` went down with (public #1561).
+    held_layout: keys::HeldLayout<HKL>,
 }
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
@@ -248,7 +250,8 @@ impl WinInput {
                 owned_by(front, target),
             )?;
         }
-        let (screen, layout) = screen_and_layout();
+        let (screen, front_layout) = screen_and_layout();
+        let layout = self.held_layout.for_batch(front_layout);
         // Checked again before each typed character after the first (#939
         // review): Esc, a takeover, a held modifier or another window in
         // front stops the line within one pause.
@@ -260,7 +263,7 @@ impl WinInput {
         let front = || unsafe { GetForegroundWindow() }.0 as isize;
         let on_target = |w: isize| target.is_none_or(|t| owned_by(HWND(w as *mut _), t));
         let mut watch = keys::TypingWatch::new(&user_input, &modifiers, &front, &on_target);
-        keys::drive(
+        let driven = keys::drive(
             events,
             screen,
             &layout_fn(layout),
@@ -271,7 +274,9 @@ impl WinInput {
                 std::thread::sleep(Duration::from_millis(ms));
                 watch.check(held)
             },
-        )?;
+        );
+        self.held_layout.after_batch(&self.held, layout);
+        driven?;
         Ok("hid-events")
     }
 }
@@ -315,7 +320,8 @@ impl WinInput {
             return Ok(Vec::new());
         }
         let names = self.held.names();
-        let (screen, layout) = screen_and_layout();
+        let (screen, front_layout) = screen_and_layout();
+        let layout = self.held_layout.for_release(front_layout);
         let records = records_for(&self.held, screen, &layout_fn(layout));
         // Forget them either way: retrying a blocked release would only repeat.
         self.held.clear();
