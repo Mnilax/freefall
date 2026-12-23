@@ -2,9 +2,12 @@
 //!
 //! ```text
 //! freefall-windows [--fake] [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
-//!                  [--mode dry-run|background|guide] [--private NAME] [--seconds N]
+//!                  [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--show-password-managers]
 //! freefall-windows --fake --mode drive --drive-consent [--text "..."]
 //! ```
+//!
+//! Password manager windows are blacked out of every frame unless
+//! `--show-password-managers` is given.
 //!
 //! Dry-run is the default. `--fake` uses the fake backends (fixture frame,
 //! scripted accessibility tree, input recorder): nothing on this machine is
@@ -34,6 +37,9 @@ pub struct Args {
     /// Accept the recipients the run names without being asked (real runs
     /// ask in the terminal before the first frame).
     pub yes: bool,
+    /// Send password manager windows as they are (`--show-password-managers`);
+    /// by default every frame blacks them out.
+    pub show_password_managers: bool,
     /// Simulate the app's Drive consent in a fixture session only.
     pub drive_consent: bool,
 }
@@ -62,6 +68,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         seconds: 30,
         drive_consent: false,
         yes: false,
+        show_password_managers: false,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -75,6 +82,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--fake" => a.fake = true,
             "--drive-consent" => a.drive_consent = true,
             "--yes" => a.yes = true,
+            "--show-password-managers" => a.show_password_managers = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
@@ -92,7 +100,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
 }
 
 pub const USAGE: &str = "usage: [--fake] [--brain URL] [--text TEXT] [--mode dry-run|background|guide] \
-    [--private NAME] [--seconds N] [--yes]\nDrive simulation only: --fake --mode drive --drive-consent";
+    [--private NAME] [--seconds N] [--yes] [--show-password-managers]\nDrive simulation only: --fake --mode drive --drive-consent";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -100,9 +108,10 @@ pub const FAKE_TARGET: TargetBinding = TargetBinding {
     start_time: 1,
 };
 const TASK_TIMEOUT: &str = "timed out before the task ended";
-/// Brain errors that refuse the request itself: the model has no key, or a
-/// scripted demo model was asked to act outside dry-run.
-const REFUSED_REQUEST: [&str; 2] = ["missing_key", "dry_run_only"];
+/// Brain errors that refuse the request itself: the model has no key, a
+/// scripted demo model was asked to act outside dry-run, or the model spec
+/// can never work (a vendor with no model, public #2487).
+const REFUSED_REQUEST: [&str; 3] = ["missing_key", "dry_run_only", "bad_config"];
 /// What a run without `--text` prints: it captured nothing.
 pub const NO_SCREEN_SENT: &str = "connected, no screen sent (no --text: connection check only)";
 /// Printed for a brain this launch did not start: it holds no token we
@@ -228,6 +237,7 @@ pub fn run_with_output(
     let verified = cfg.owner_token.is_some();
     cfg.mode = a.mode;
     cfg.drive_consent = a.drive_consent;
+    cfg.hide_password_managers = !a.show_password_managers;
     if let Some(name) = &a.private {
         // Select once. Capture still checks the bound instance on every frame.
         let display = if cfg.platform.as_deref() == Some("windows") {
@@ -704,6 +714,11 @@ mod tests {
                 "freefall-linux/0.2",
                 "dry_run_only",
                 "The demo model only runs in dry run.",
+            ),
+            (
+                "freefall-windows/0.2",
+                "bad_config",
+                "provider spec 'gemini' needs a model, e.g. gemini:<model>",
             ),
         ];
         for (client, code, message) in cases {
