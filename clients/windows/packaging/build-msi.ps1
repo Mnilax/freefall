@@ -3,7 +3,7 @@
   Build the Freefall MSI for Windows x64: the client and the bundled brain.
 
 .DESCRIPTION
-  1. cargo build --locked --release of freefall-windows and freefall-app.
+  1. cargo build --locked --release of freefall-windows.
   2. The python.org Windows embeddable Python (pinned version and SHA-256
      below). Its python.exe, DLLs and .pyd files are signed by the Python
      Software Foundation, so Windows Smart App Control (signed or reputable
@@ -60,27 +60,21 @@ $PreviousRustFlags = $env:RUSTFLAGS
 try {
   $env:RUSTFLAGS = "-C target-feature=+crt-static --remap-path-prefix=$Root=freefall --remap-path-prefix=$CargoHome=cargo"
   # Cargo may put the release in a short CARGO_TARGET_DIR or a target-specific
-  # subfolder. Stage only the executables this build reported.
-  $Artifacts = @(
-    cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows --bin freefall-app --message-format=json-render-diagnostics |
+  # subfolder. Only stage the executable this build reported.
+  $Client = @(
+    cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows --message-format=json-render-diagnostics |
       ForEach-Object { $_ | ConvertFrom-Json } |
-      Where-Object { $_.reason -eq "compiler-artifact" -and $_.executable }
+      Where-Object { $_.reason -eq "compiler-artifact" -and $_.target.name -eq "freefall-windows" -and $_.executable } |
+      Select-Object -ExpandProperty executable
   )
   if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 } finally {
   $env:RUSTFLAGS = $PreviousRustFlags
 }
-$Binaries = foreach ($Name in "freefall-windows", "freefall-app") {
-  $Client = @($Artifacts | Where-Object { $_.target.name -eq $Name })
-  if ($Client.Count -ne 1) { throw "cargo did not report exactly one $Name executable" }
-  $Client[0].executable
-}
-foreach ($Binary in $Binaries) {
-  Copy-Item -LiteralPath $Binary -Destination (Join-Path $Stage "bin")
-  $Exe = Split-Path -Leaf $Binary
-  & $HostPython -I (Join-Path $Root "scripts\ci\check_msi.py") imports (Join-Path $Stage "bin\$Exe")
-  if ($LASTEXITCODE -ne 0) { throw "$Exe needs a Visual C++ runtime DLL (see above)" }
-}
+if ($Client.Count -ne 1) { throw "cargo did not report exactly one freefall-windows executable" }
+Copy-Item -LiteralPath $Client[0] -Destination (Join-Path $Stage "bin")
+& $HostPython -I (Join-Path $Root "scripts\ci\check_msi.py") imports (Join-Path $Stage "bin\freefall-windows.exe")
+if ($LASTEXITCODE -ne 0) { throw "the client needs a Visual C++ runtime DLL (see above)" }
 
 Write-Host "2/4 python.org embeddable Python $PythonVersion, checked and signed"
 $PythonUrl = "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-amd64.zip"
@@ -269,14 +263,6 @@ foreach ($Launcher in @("freefall.cmd", "freefall-brain.cmd", "bin\freefall-brai
   [IO.File]::WriteAllText((Join-Path $Stage $Launcher), ($Text -replace "`r?`n", "`r`n"), [Text.Encoding]::ASCII)
 }
 Copy-Item -LiteralPath (Join-Path $Root "LICENSE") -Destination (Join-Path $Stage "LICENSE.txt")
-# The desktop executable embeds SL UI, Instrument Sans and the MSVC WebView2 loader.
-$DesktopLicenses = Join-Path $Stage "licenses"
-New-Item -ItemType Directory -Force -Path $DesktopLicenses | Out-Null
-Copy-Item -LiteralPath (Join-Path $Root "clients\windows\panel\sl\LICENSE") -Destination (Join-Path $DesktopLicenses "SL-UI.txt")
-Copy-Item -LiteralPath (Join-Path $Root "clients\windows\panel\sl\copy\OFL.txt") -Destination (Join-Path $DesktopLicenses "Instrument-Sans.txt")
-foreach ($Notice in "WebView2-LICENSE.txt", "WebView2-NOTICE.txt", "webview2-rs-LICENSE.txt") {
-  Copy-Item -LiteralPath (Join-Path $Here "licenses\$Notice") -Destination $DesktopLicenses
-}
 # The installer's license page needs RTF: the LICENSE text, escaped, one
 # paragraph per line.
 $LicenseText = [IO.File]::ReadAllText((Join-Path $Root "LICENSE"))

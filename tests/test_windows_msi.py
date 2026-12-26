@@ -18,7 +18,6 @@ SCRIPT = Path("clients/windows/packaging/build-msi.ps1")
         ("clients/target", None),
         ("short path", None),
         ("short [path]", None),
-        ("missing-app", "did not report"),
         (None, "did not report"),
         ("failed", "cargo build failed"),
     ],
@@ -39,10 +38,6 @@ def test_msi_stages_only_the_reported_client(tmp_path, target, error):
         messages.append(
             {"reason": "compiler-artifact", "target": {"name": "freefall-windows"}, "executable": str(client)}
         )
-        if target != "missing-app":
-            app = client.with_name("freefall-app.exe")
-            app.write_bytes(b"desktop")
-            messages.append({"reason": "compiler-artifact", "target": {"name": "freefall-app"}, "executable": str(app)})
     messages.append({"reason": "build-finished", "success": target != "failed"})
     (tmp_path / "cargo.jsonl").write_text("\n".join(map(json.dumps, messages)), encoding="utf-8")
 
@@ -75,4 +70,3 @@ def test_msi_stages_only_the_reported_client(tmp_path, target, error):
     else:
         assert "reached download" in result.stdout
         assert staged.read_bytes() == b"current"
-        assert staged.with_name("freefall-app.exe").read_bytes() == b"desktop"

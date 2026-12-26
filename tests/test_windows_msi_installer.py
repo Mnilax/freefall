@@ -49,12 +49,7 @@ def test_a_start_menu_entry_runs_the_launcher():
     pkg = wxs().find(f"{W}Package")
     menu = [d for d in pkg.findall(f"{W}StandardDirectory") if d.get("Id") == "ProgramMenuFolder"]
     assert len(menu) == 1
-    comps = {c.get("Id"): c for c in menu[0].findall(f"{W}Component")}
-    assert comps.keys() == {"StartMenuEntry", "StartMenuApp"}
-    (app,) = comps["StartMenuApp"].findall(f"{W}Shortcut")
-    assert app.get("Name") == "Freefall App" and app.get("Target") == "[INSTALLFOLDER]bin\\freefall-app.exe"
-    assert comps["StartMenuApp"].find(f"{W}RegistryValue").get("Root") == "HKCU"  # ICE43
-    comp = comps["StartMenuEntry"]
+    (comp,) = menu[0].findall(f"{W}Component")
     (link,) = comp.findall(f"{W}Shortcut")
     assert link.get("Name") == "Freefall" and link.get("Target") == "[INSTALLFOLDER]freefall.cmd"
     assert link.get("WorkingDirectory") == "INSTALLFOLDER"
@@ -160,10 +155,10 @@ def test_the_build_pins_the_ui_extension_and_passes_the_license():
     assert "{\\rtf1\\ansi" in SCRIPT and ".Replace('{', '\\{').Replace('}', '\\}')" in SCRIPT
 
 
-def test_the_build_ships_the_client_and_the_app():
-    assert 'foreach ($Name in "freefall-windows", "freefall-app")' in SCRIPT
+def test_no_new_program_ships_for_the_start_menu():
+    # The only program the build copies in is the client; cmd.exe runs the launchers.
     copied = re.findall(r"Copy-Item -LiteralPath (\S+) -Destination \(Join-Path \$Stage \"bin\"\)", SCRIPT)
-    assert copied == ["$Binary"], "only the executables Cargo reported (public #455)"
+    assert copied == ["$Client[0]"], "only the client executable Cargo reported (public #455)"
     assert not re.findall(r"Copy-Item -LiteralPath \(Join-Path [^)]*\"[^\"]+\.exe\"\)", SCRIPT)
     assert 'foreach ($Launcher in @("freefall.cmd", "freefall-brain.cmd", "bin\\freefall-brain.cmd"))' in SCRIPT
     assert '($Text -replace "`r?`n", "`r`n")' in SCRIPT, "launchers are written with CRLF"

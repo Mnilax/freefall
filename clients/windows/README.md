@@ -48,6 +48,7 @@ $env:CARGO_TARGET_DIR = "C:\ft"
 
 ## The app (`freefall-app`)
 
+The tray app ships in the portable ZIP. The MSI installs the CLI only.
 Extract the entire portable ZIP on Windows x64, then open
 `Freefall-Windows\bin\freefall-app.exe`. Keep the adjacent `brain` folder.
 The app needs the Microsoft Edge WebView2 Runtime. It includes Python and
