@@ -44,6 +44,9 @@ def test_msi_restores_rustflags(tmp_path, original, outcome):
         $exe = Join-Path (Get-Location) 'clients\target\release\freefall-windows.exe'
         @{ reason = 'compiler-artifact'; target = @{ name = 'freefall-windows' }; executable = $exe } |
             ConvertTo-Json -Compress
+        $app = [IO.Path]::Combine([IO.Path]::GetDirectoryName($exe), 'freefall-app.exe')
+        @{ reason = 'compiler-artifact'; target = @{ name = 'freefall-app' }; executable = $app } |
+            ConvertTo-Json -Compress
     }
     function Invoke-WebRequest { throw 'stopped before download' }
     $expected = @{ success = 'stopped before download'; failure = 'cargo build failed'; throw = 'cannot start cargo' }

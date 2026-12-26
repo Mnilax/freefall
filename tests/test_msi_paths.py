@@ -41,6 +41,9 @@ def test_msi_uses_literal_checkout_paths(tmp_path, checkout):
         $exe = Join-Path $env:CHECKOUT 'clients\target\release\freefall-windows.exe'
         @{ reason = 'compiler-artifact'; target = @{ name = 'freefall-windows' }; executable = $exe } |
             ConvertTo-Json -Compress
+        $app = [IO.Path]::Combine([IO.Path]::GetDirectoryName($exe), 'freefall-app.exe')
+        @{ reason = 'compiler-artifact'; target = @{ name = 'freefall-app' }; executable = $app } |
+            ConvertTo-Json -Compress
     }
     function Invoke-WebRequest { throw 'stopped before download' }
     try {
