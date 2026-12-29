@@ -338,6 +338,7 @@ mod tests {
                 task_id: serde_json::json!(1),
                 state: state.into(),
                 title: "Search".into(),
+                origin: None,
             })
         };
         assert!(matches!(describe(&task("done")), Some(ToUi::Line(s)) if s == "Done: Search"));
