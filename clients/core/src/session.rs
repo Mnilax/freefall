@@ -601,6 +601,7 @@ impl<T: Transport> Client<T> {
                     unchanged: Some(true),
                     offscreen: None,
                     read_t: None,
+                    menu_bar: None,
                 },
             );
         }
@@ -625,6 +626,7 @@ impl<T: Transport> Client<T> {
                 offscreen: (!offscreen.is_empty()).then_some(offscreen),
                 // Not stamped here: the brain then pairs as before.
                 read_t: None,
+                menu_bar: None,
             },
         )
     }
@@ -718,6 +720,7 @@ impl<T: Transport> Client<T> {
                         elements,
                         frame,
                         windows,
+                        table: None,
                     },
                 )?;
             }
