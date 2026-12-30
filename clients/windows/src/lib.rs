@@ -28,6 +28,7 @@ pub mod frame;
 pub mod hooks;
 pub mod keys;
 pub mod launch;
+pub mod layout;
 pub mod providers;
 pub mod uia;
 pub mod winlist;
